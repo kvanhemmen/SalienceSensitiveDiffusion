@@ -189,6 +189,12 @@ images = pipe(
 The scripts in `notebooks/` are run from the repository root, e.g.
 `PYTHONPATH=$(pwd) python notebooks/interval_guidance_experiment.py`.
 
+The notebooks are opened from their own folder (their output paths are
+relative to it) and need the repository root on the Python path, e.g. start
+Jupyter with `PYTHONPATH=/path/to/SalienceSensitiveDiffusion jupyter lab`
+(PyCharm adds the project root automatically). Each notebook's first cell
+describes what it runs.
+
 ## Adding a new φ
 
 Subclass `PhiBase` and implement `forward`:
