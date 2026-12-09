@@ -23,7 +23,15 @@ DiversityPhiSD
     Same forward_batched mechanism as DiversityPhi in the GMM setting.
     Computes pairwise squared Euclidean distances between all N latents
     in the current batch, with diagonal masked for self-exclusion.
-    No external library — diversity_sal200 is measured within the live batch.
+    No external library — diversity is measured within the live batch.
+
+ScoreAlignmentPhiSD
+    phi(z^i) = mean_{j != i} cos(s_theta(z^i, t), s_theta(z^j, t))
+
+    Mean cosine similarity between each latent's score and the other
+    latents' scores. The other latents' scores are supplied precomputed
+    (detached) by the pipeline, so gradients flow through z^i's own
+    score only.
 """
 
 from __future__ import annotations
@@ -56,11 +64,13 @@ class ScoreNormPhiSD(PhiBase):
 
     Required context keys
     ---------------------
-    "unet"         : UNet model
-    "scheduler"    : DDPMScheduler (HuggingFace)
+    "unet"           : UNet model
+    "scheduler"      : DDPMScheduler (HuggingFace)
+    "null_embeds"    : Tensor (1, seq, dim) — empty-prompt embeddings
+                       (required when conditional=False)
     "guidance_scale" : float — CFG scale (only used when conditional=True)
-    "prompt_embeds": Tensor (2*B, seq, dim) — concatenated unconditional and
-                     conditional embeddings (only used when conditional=True)
+    "prompt_embeds"  : Tensor (2, seq, dim) — [unconditional, conditional]
+                       embeddings (only used when conditional=True)
 
     Args:
         conditional : if True, use CFG-corrected score; if False (default),
@@ -77,9 +87,9 @@ class ScoreNormPhiSD(PhiBase):
         Args:
             z       : shape (C, H, W) — single latent, gradient-enabled
             t       : diffusion timestep (integer)
-            context : must contain "unet", "scheduler";
-                      additionally "guidance_scale" and "prompt_embeds"
-                      when conditional=True
+            context : must contain "unet", "scheduler"; plus "null_embeds"
+                      when conditional=False, or "guidance_scale" and
+                      "prompt_embeds" when conditional=True
 
         Returns:
             phi(z)  : shape (1,) — norm of the score at z
@@ -110,7 +120,7 @@ class ScoreNormPhiSD(PhiBase):
             eps_hat = noise_uncond + guidance_scale * (noise_text - noise_uncond)
 
         else:
-            # Unconditional — pass null prompt embeddings from context
+            # Unconditional: condition the UNet on the empty-prompt embeddings
             null_embeds = context.get("null_embeds", None)
             if null_embeds is None:
                 raise ValueError(
@@ -203,17 +213,17 @@ class DiversityPhiSD(PhiBase):
     setting: pairwise squared Euclidean distances between all N latents
     in the current batch, with the diagonal masked out for self-exclusion.
 
-    There is no external library — diversity_sal200 is measured within the live
+    There is no external library — diversity is measured within the live
     batch of N latents at the current timestep t. This makes the method
     fully parallel: all N repulsion gradients are computed in one pass
     via forward_batched.
 
     The single-sample forward() falls back to zero (no signal) since
-    meaningful diversity_sal200 requires at least two samples. It is only called
+    meaningful diversity requires at least two samples. It is only called
     during sequential (non-batched) salience computation, which is not
     the intended use case for this phi.
 
-    No context keys required — diversity_sal200 is computed purely from the
+    No context keys required — diversity is computed purely from the
     batch structure passed to forward_batched.
     """
 
@@ -222,7 +232,7 @@ class DiversityPhiSD(PhiBase):
 
     def forward(self, z: Tensor, t: int, context: dict) -> Tensor:
         """
-        Single-sample forward — returns zero since diversity_sal200 requires
+        Single-sample forward — returns zero since diversity requires
         at least two samples. Use forward_batched for meaningful output.
 
         Args:
@@ -262,6 +272,11 @@ class DiversityPhiSD(PhiBase):
 
         return phi_vals
 
+
+# ---------------------------------------------------------------------------
+# ScoreAlignmentPhiSD
+# ---------------------------------------------------------------------------
+
 class ScoreAlignmentPhiSD(PhiBase):
     """
     Score alignment phi operating in SD latent space.
@@ -276,16 +291,22 @@ class ScoreAlignmentPhiSD(PhiBase):
 
     Operates entirely in latent space — no VAE decode required.
 
+    Only forward_batched gives a meaningful value. It always uses the
+    unconditional (empty-prompt) score; the `conditional` flag is currently
+    not used.
+
     Required context keys
     ---------------------
-    "unet"          : UNet model
-    "scheduler"     : DDPMScheduler (HuggingFace)
-    "prompt_embeds" : Tensor (2*B, seq, dim) — for CFG-corrected score
-    "guidance_scale": float — CFG scale
+    "unet"               : UNet model
+    "scheduler"          : DDPMScheduler (HuggingFace)
+    "null_embeds"        : Tensor (1, seq, dim) — empty-prompt embeddings
+    "precomputed_scores" : Tensor (N, C, H, W) — reference scores for the
+                           batch, computed by the caller without grad
 
     Args:
-        conditional : if True, use CFG-corrected score; if False (default),
-                      use raw unconditional score.
+        conditional    : stored but not currently used (see above).
+        normalize_grad : stored for callers that want to rescale the
+                         salience gradient to unit norm.
     """
 
     def __init__(self, conditional: bool = False, normalize_grad: bool = True):
@@ -300,113 +321,18 @@ class ScoreAlignmentPhiSD(PhiBase):
         """
         return torch.zeros(1, device=z.device)
 
-    # def forward_batched(self, Z: Tensor, t: int, context: dict) -> Tensor:
-    #     """
-    #     Vectorised batched forward for ScoreAlignmentPhiSD.
-    #
-    #     Computes the mean cosine similarity between each latent's score
-    #     and all other latents' scores in one pass.
-    #
-    #     Args:
-    #         Z : (N, C, H, W) — batch of N latent vectors
-    #
-    #     Returns:
-    #         phi_vals : (N, 1)
-    #     """
-    #     unet = context["unet"]
-    #     scheduler = context["scheduler"]
-    #
-    #     N = Z.shape[0]
-    #     t_tensor = torch.tensor([t], device=Z.device, dtype=torch.long).repeat(N)
-    #
-    #     # Use pre-scaled latents from pipeline to avoid calling scale_model_input again
-    #     Z_scaled = Z
-    #
-    #     if self.conditional:
-    #         guidance_scale = context["guidance_scale"]
-    #         prompt_embeds = context["prompt_embeds"]  # (2, seq, dim)
-    #
-    #         # Expand prompt embeds to match batch
-    #         uncond_embeds = prompt_embeds[:1].expand(N, -1, -1)   # (N, seq, dim)
-    #         cond_embeds = prompt_embeds[1:].expand(N, -1, -1)     # (N, seq, dim)
-    #         all_embeds = torch.cat([uncond_embeds, cond_embeds], dim=0)  # (2N, seq, dim)
-    #
-    #         Z_input = torch.cat([Z_scaled, Z_scaled], dim=0)      # (2N, C, H, W)
-    #         t_input = t_tensor.repeat(2)                           # (2N,)
-    #
-    #         noise_pred = unet(
-    #             Z_input, t_input,
-    #             encoder_hidden_states=all_embeds,
-    #         ).sample                                               # (2N, C, H, W)
-    #
-    #         noise_uncond, noise_text = noise_pred[:N], noise_pred[N:]
-    #         eps_hat = noise_uncond + guidance_scale * (noise_text - noise_uncond)
-    #
-    #
-    #     else:
-    #
-    #         null_embeds = context.get("null_embeds", None)
-    #
-    #         if null_embeds is None:
-    #             raise ValueError(
-    #
-    #                 "ScoreAlignmentPhiSD requires 'null_embeds' in context "
-    #
-    #                 "for unconditional score computation."
-    #
-    #             )
-    #
-    #         null_embeds_expanded = null_embeds.expand(N, -1, -1)  # (N, seq, dim)
-    #
-    #         # Reference scores detached — library, no grad
-    #
-    #         with torch.no_grad():
-    #
-    #             eps_hat_ref = unet(
-    #
-    #                 Z_scaled.detach(), t_tensor,
-    #
-    #                 encoder_hidden_states=null_embeds_expanded,
-    #
-    #             ).sample
-    #
-    #         # Query scores with grad — gradient flows through these
-    #
-    #         eps_hat = unet(
-    #
-    #             Z_scaled, t_tensor,
-    #
-    #             encoder_hidden_states=null_embeds_expanded,
-    #
-    #         ).sample
-    #
-    #     alpha_bar_t = scheduler.alphas_cumprod[t].to(Z.device)
-    #
-    #     sqrt_one_minus_alpha_bar = (1.0 - alpha_bar_t) ** 0.5
-    #
-    #     # Reference scores detached
-    #
-    #     scores_ref = (-eps_hat_ref / sqrt_one_minus_alpha_bar).reshape(N, -1).detach()
-    #
-    #     scores_ref_norm = scores_ref / (scores_ref.norm(dim=-1, keepdim=True) + 1e-12)
-    #
-    #     # Query scores with grad
-    #
-    #     scores_q = (-eps_hat / sqrt_one_minus_alpha_bar).reshape(N, -1)
-    #
-    #     scores_q_norm = scores_q / (scores_q.norm(dim=-1, keepdim=True) + 1e-12)
-    #
-    #     # Cosine similarity: grad flows through query scores only
-    #
-    #     cos_sim = scores_q_norm @ scores_ref_norm.T
-    #
-    #     mask = 1.0 - torch.eye(N, device=Z.device)
-    #
-    #     phi_vals = (cos_sim * mask).sum(dim=-1, keepdim=True) / (N - 1)
-    #
-    #     return phi_vals
-
     def forward_batched(self, Z: Tensor, t: int, context: dict) -> Tensor:
+        """
+        Mean cosine similarity between each latent's score and the
+        (precomputed, detached) scores of the other latents in the batch.
+
+        Args:
+            Z : (N, C, H, W) — batch of latents, already scaled with
+                scheduler.scale_model_input, gradient-enabled
+
+        Returns:
+            phi_vals : (N, 1)
+        """
         N = Z.shape[0]
 
         # Reference scores — precomputed and detached, no UNet call needed

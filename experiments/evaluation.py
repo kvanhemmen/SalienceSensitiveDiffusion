@@ -10,6 +10,7 @@ distance_to_nearest_mode  -- per-sample distance to the nearest GMM mode
 summarise_samples         -- mean, covariance, and raw numpy array
 kl_mvn                    -- KL divergence between two multivariate Gaussians
 compare_samplers          -- side-by-side scatter plot for multiple samplers
+plot_distance_histogram   -- histograms of distance-to-nearest-mode per sampler
 """
 
 from __future__ import annotations

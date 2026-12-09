@@ -85,7 +85,7 @@ def sample_tailness_loo(
         1. Sample K candidates x_{t-1}^k from x_t.
         2. For each k, score phi(x^k) = NLL under a Gaussian fit
            to the Tweedie projections of all other K-1 candidates.
-        3. Compute salience S_k = ||grad_x phi(x^k)||^2.
+        3. Compute log salience log S_k = 2 log ||grad_x phi(x^k)||.
         4. Select the candidate with the highest salience.
 
     Args:
@@ -98,8 +98,9 @@ def sample_tailness_loo(
         verbose        : print progress every 100 steps
 
     Returns:
-        x_0            : (B, D) final samples
-        history        : list of (B, D) CPU tensors if return_history else None
+        x_0 : (B, D) final samples, or the tuple (x_0, history) if
+              return_history is True, where history is a list of (B, D)
+              CPU tensors (x_T first, x_0 last).
     """
     phi = TailnessLooPhi(cov_reg=cov_reg)
     device = x_init.device
@@ -169,8 +170,9 @@ def sample_tailness_global(
         verbose        : print progress every 100 steps
 
     Returns:
-        x_0            : (B, D) final samples
-        history        : list of (B, D) CPU tensors if return_history else None
+        x_0 : (B, D) final samples, or the tuple (x_0, history) if
+              return_history is True, where history is a list of (B, D)
+              CPU tensors (x_T first, x_0 last).
     """
     phi = TailnessGlobalPhi(cov_reg=cov_reg)
     device = x_init.device

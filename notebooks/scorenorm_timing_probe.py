@@ -2,11 +2,11 @@
 notebooks/scorenorm_timing_probe.py
 -------------------------------------
 Quick sanity check: run a handful of reverse-process steps under
-ScoreNormPhi on the A100 and time them, before committing to a full
-500-step generation run. If per-step time is reasonable (sub-second to a
-few seconds), proceed to the full experiment. If it's still minutes per
-step, ScoreNormPhi is confirmed intractable here too and the thesis
-sentence stands as written.
+ScoreNormPhiSD on a CUDA GPU and time them, before committing to a full
+500-step generation run. ScoreNormPhi needs a second-order backward pass
+through the UNet, so it can be far slower than DiversityPhi. If per-step
+time is reasonable (sub-second to a few seconds), proceed to the full
+experiment; if it is minutes per step, it is intractable at this scale.
 
 Run from repo root:
     PYTHONPATH=$(pwd) python notebooks/scorenorm_timing_probe.py
@@ -64,8 +64,7 @@ print(f"Timing {N_PROBE_STEPS} reverse steps under ScoreNormPhi (batch={BATCH_SI
 torch.cuda.synchronize()
 start = time.time()
 
-# Most pipeline implementations accept num_inference_steps directly;
-# here we temporarily set it low purely to measure per-step cost.
+# Run only N_PROBE_STEPS denoising steps, purely to measure per-step cost.
 _ = pipe(
     prompt=PROMPT,
     num_images_per_prompt=BATCH_SIZE,

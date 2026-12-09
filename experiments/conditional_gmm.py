@@ -4,9 +4,10 @@ experiments/conditional_gmm.py
 Two-class conditional GMM setup, noisy classifier training, and
 classifier-guided DDPM sampling for the conditional salience experiment.
 
-The GMM has 10 modes total — 5 per class — with classes spatially
-separated. Mode positions are fixed by a frozen random seed so the
-experiment is fully replicable.
+Three fixed layouts are available (see make_conditional_gmm): two with
+10 modes (5 per class) and a "submodal" layout with 12 modes (a heavy
+central mode plus 5 light sub-modes per class). The classes are spatially
+separated, and all mode positions are fixed so experiments are replicable.
 
 Classes
 -------
@@ -14,7 +15,7 @@ ConditionalGaussianMixture  -- GMM with per-sample class labels
 
 Functions
 ---------
-make_conditional_gmm        -- build the frozen 2-class 10-mode GMM
+make_conditional_gmm        -- build one of the fixed 2-class GMM layouts
 train_noisy_classifier      -- train a time-conditioned MLP classifier
 sample_classifier_guided    -- standalone classifier-guided DDPM sampler
 """
@@ -36,10 +37,10 @@ from diffusion.scheduler import NoiseScheduler
 
 
 # ---------------------------------------------------------------------------
-# Frozen mode positions
-# Mode layout: class 0 lives in x1 in [0, 4], class 1 in x1 in [6, 10]
-# Both classes spread across x2 in [0, 10]
-# Positions generated once with seed 42 and frozen.
+# Fixed GMM layouts
+# Class 0 sits on the left (small x1), class 1 on the right (large x1).
+# The "separated" layout draws its positions from a generator seeded with
+# _FROZEN_SEED, so it is identical on every run.
 # ---------------------------------------------------------------------------
 
 _FROZEN_SEED = 42
@@ -50,14 +51,20 @@ def make_conditional_gmm(
     shape: str = "horseshoe",
 ) -> "ConditionalGaussianMixture":
     """
-    Two-class 10-mode GMM.
+    Build a fixed two-class GMM.
 
     Args:
         device    : torch device
         cov_scale : isotropic variance for each mode
-        shape     : "horseshoe" — two C-shapes opening rightward, well
-                    separated (left and right halves of [0,10]^2)
-                    "separated" — original random blobs (seed=42)
+        shape     : "horseshoe" — 5 modes per class arranged in a C shape
+                    opening rightward, one per class (left and right).
+                    "separated" — 5 random blobs per class (seed 42), class 0
+                    in x1 in [0.5, 3.5], class 1 in x1 in [6.5, 9.5].
+                    "submodal" — per class, one heavy central mode plus 5
+                    light, tighter sub-modes on a ring of radius 1.5.
+
+    Returns:
+        ConditionalGaussianMixture
     """
     if shape == "horseshoe":
         cls0_mus = torch.tensor([
@@ -99,7 +106,7 @@ def make_conditional_gmm(
         centre_weight = 0.65
         sub_weight = 0.07
 
-        # Class 0 centred at (3, 5), Class 1 centred at (7, 5)
+        # Class 0 centred at (3.5, 5), class 1 centred at (6.5, 5)
         class_centres = [(3.5, 5.0), (6.5, 5.0)]
         all_mus = []
         all_weights = []

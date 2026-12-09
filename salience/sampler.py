@@ -22,11 +22,18 @@ Special case d_out == 1 (scalar phi):
     J_phi reduces to the gradient vector grad_x phi(x),
     so  log S(x) = 2 * log || grad_x phi(x) ||.
 
+Two ways of using S to steer sampling are implemented:
+
+* Resampling: at each reverse step draw K candidate next states from the
+  DDPM posterior and keep the one with the highest salience.
+* Gradient guidance: add grad_x log S(x_t), scaled by the posterior
+  variance, to the posterior mean (in the style of classifier guidance).
+
 Classes
 -------
 PhiBase        -- abstract base class for all feature maps phi
-SalientSampler -- DDPM sampler that selects the most salient candidate
-                  at each reverse step
+SalientSampler -- salience-guided DDPM sampler (resampling, gradient and
+                  particle-guidance variants)
 
 Functions
 ---------
@@ -164,24 +171,42 @@ def log_salience(
 
 class SalientSampler:
     """
-    DDPM sampler with salience-guided candidate selection.
+    Salience-guided DDPM sampler.
 
-    At each reverse timestep t:
-        1. Draw K candidate next states x_{t-1}^k independently from
-           the DDPM posterior p_theta(x_{t-1} | x_t).
-        2. Score each candidate: s_k = log S(x_{t-1}^k) under phi.
-        3. Select x_{t-1} = argmax_k s_k and continue.
-
-    The stochasticity of DDPM (vs. DDIM) is essential: without it all K
-    candidates would be identical and selection would be vacuous.
+    Sampling methods
+    ----------------
+    sample_resampling_guided
+        At each step draw K candidates x_{t-1}^k from the DDPM posterior,
+        score each by log S, and keep the argmax. The stochasticity of DDPM
+        (vs. DDIM) is essential: without it all K candidates would be
+        identical and selection would be vacuous.
+    sample_grad_guided
+        Shift the posterior mean by guidance_scale * var_t * grad log S(x_t).
+    sample_particle_grad_guided
+        Gradient guidance where phi compares each sample with the rest of
+        the batch (phi.forward_batched), so samples repel each other.
+    sample_particle_resampling_guided
+        Resampling where each sample's candidates are scored against the
+        current positions of the other samples.
+    sample_particle_grad_classifier
+        Particle gradient guidance plus a noisy-classifier gradient toward
+        a target class.
 
     Args:
         model     : denoising network, called as model(x, t)
         scheduler : NoiseScheduler instance
         phi       : a PhiBase instance — the only thing that needs to
                     change when you want different sampling behaviour
-        K         : number of candidates to draw per step
+        K         : number of candidates to draw per step (resampling only)
         device    : torch device
+        guidance_frequency : apply salience only at timesteps where
+                    t % guidance_frequency == 0; other steps are plain DDPM.
+                    0 disables salience entirely.
+        batched   : evaluate all samples together instead of one at a time
+                    (resampling and sample_grad_guided only). Only valid
+                    when phi does not depend on other samples sequentially.
+        normalize_salience_grad : rescale each sample's salience gradient
+                    to unit norm before applying guidance_scale.
     """
 
     def __init__(
@@ -244,9 +269,9 @@ class SalientSampler:
             ])
         return candidates[scores.argmax().item()]
 
-        # ------------------------------------------------------------------
-        # Batched helpers
-        # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Batched helpers
+    # ------------------------------------------------------------------
 
     def _batched_reverse_step(self, x: Tensor, t_int: int) -> Tensor:
         """
@@ -273,7 +298,10 @@ class SalientSampler:
             context: dict,
     ) -> Tensor:
         """
-        Compute log salience for all N*K candidates in one pass.
+        Compute log salience for all N*K candidates.
+
+        phi is still evaluated per candidate, but the gradients are taken
+        together:
 
         For scalar phi (d_out==1): one backward pass for all N*K candidates.
         For vector phi (d_out >1): one backward pass per output dimension,
@@ -337,6 +365,24 @@ class SalientSampler:
             context: Optional[dict] = None,
             verbose: bool = True,
     ) -> Tensor:
+        """
+        Resampling-guided reverse diffusion.
+
+        At each reverse timestep t where guidance applies:
+            1. Draw K candidate next states x_{t-1}^k from the DDPM
+               posterior p_theta(x_{t-1} | x_t).
+            2. Score each candidate: s_k = log S(x_{t-1}^k) under phi.
+            3. Keep x_{t-1} = argmax_k s_k.
+        At other timesteps a single plain DDPM step is taken.
+
+        Args:
+            x_T     : initial noise, shape (N, d_in)
+            context : dict passed through to phi
+            verbose : print progress every 100 steps
+
+        Returns:
+            x_0 : denoised samples, shape (N, d_in)
+        """
         if context is None:
             context = {}
 
@@ -401,8 +447,8 @@ class SalientSampler:
         where var_t is the posterior variance at timestep t, matching the
         scaling convention of Dhariwal & Nichol (2021).
 
-        Respects self.resampling_frequency — guidance is only applied at
-        timesteps where t % resampling_frequency == 0.
+        Respects self.guidance_frequency — guidance is only applied at
+        timesteps where t % guidance_frequency == 0.
 
         If self.batched is True, all N gradient computations are performed
         in a single pass. Only valid for phi variants without sequential
@@ -605,24 +651,25 @@ class SalientSampler:
 
             mu_t^i_guided = mu_t^i + guidance_scale * var_t * grad_{x_t^i} log S(x_t^i)
 
-        where S(x_t^i) is computed under phi with the library set to all
-        other particles at the current timestep (self excluded via self_index).
+        where S(x_t^i) is computed with phi.forward_batched, which compares
+        each particle with all the other particles at the current timestep.
 
         All N gradient computations are performed in a single batched pass,
-        making this fully parallel unlike the original sequential DiversityPhi.
+        so this is fully parallel (unlike the library-based, one-at-a-time
+        DiversityPhi.forward).
 
         Inspired by: "Particle Guidance: non-I.I.D. diverse sampling with
         diffusion models" — repulsion is applied to noisy intermediates x_t
         rather than finished samples.
 
-        Respects self.resampling_frequency.
+        Respects self.guidance_frequency.
 
         Args:
             x_T            : initial noise, shape (N, d_in)
             guidance_scale : scalar controlling repulsion strength
-            context        : base context dict merged with per-step particle
-                             positions. If None, an empty dict is used.
-            verbose        : print progress every 100 steps
+            context        : dict passed through to phi.forward_batched.
+                             If None, an empty dict is used.
+            verbose        : print progress at every step
 
         Returns:
             x_0 : denoised samples, shape (N, d_in)
@@ -671,17 +718,16 @@ class SalientSampler:
             context: dict,
     ) -> Tensor:
         """
-        Compute grad_{x^i} log S(x^i) for all N particles simultaneously,
-        where each particle's phi excludes itself from the library.
+        Compute grad_{x^i} log S(x^i) for all N particles simultaneously.
 
-        Builds phi_vals for all N particles in one pass, with each particle
-        i using the library x with index i excluded (via self_index in context).
+        phi is evaluated with phi.forward_batched, so each particle's value
+        can depend on the other particles (e.g. DiversityPhi compares each
+        particle with all the others, excluding itself).
 
         Args:
             x       : (N, d_in) current particle positions
             t       : timestep
-            context : base context; "library" will be set to x, "self_index"
-                      set per particle
+            context : passed through to phi.forward_batched
 
         Returns:
             grads : (N, d_in) repulsion gradients, detached
@@ -689,14 +735,10 @@ class SalientSampler:
         N, d_in = x.shape
         x_req = x.detach().requires_grad_(True)
 
-        # Each particle i sees the full batch as library minus itself
+        # phi for each particle may depend on all the others (e.g. pairwise distances)
         phi_vals = self.phi.forward_batched(x_req, t, context)  # (N, d_out)
 
         d_out = phi_vals.shape[1]
-        # print("Called")
-        #
-        # print(phi_vals.requires_grad)
-        # print(phi_vals.grad_fn)
 
         if d_out == 1:
             grad_phi = torch.autograd.grad(
@@ -750,7 +792,7 @@ class SalientSampler:
         All particles score against the same snapshot of x_t, making this
         fully parallelisable with no sequential dependency across particles.
 
-        Respects self.resampling_frequency.
+        Respects self.guidance_frequency.
 
         Args:
             x_T     : initial noise, shape (N, d_in)
@@ -868,7 +910,6 @@ class SalientSampler:
         Returns:
             x_0 : denoised samples, shape (N, d_in)
         """
-
         if context is None:
             context = {}
 
@@ -923,4 +964,3 @@ class SalientSampler:
             x = mu + (var_t ** 0.5) * noise
 
         return x.detach()
-

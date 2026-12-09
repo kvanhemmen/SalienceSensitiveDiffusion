@@ -1,3 +1,15 @@
+"""
+notebooks/image_generation/image_gen_experiment.py
+--------------------------------------------------
+Generates NUM_IMAGES images per prompt for two conditions:
+    1. Baseline Stable Diffusion (no salience guidance)
+    2. DiversityPhiSD salience guidance at scale SAL_SCALE (200)
+
+Images are saved as <OUTPUT_DIR>/<method>/<prompt_with_underscores>/<i>.png,
+which is the layout sd_evaluation.py and the qualitative figure scripts read.
+Batches use seeds SEED, SEED+1, ... so both conditions see the same noise.
+"""
+
 import torch
 import gc
 from pathlib import Path
@@ -29,6 +41,7 @@ def clear():
     torch.cuda.empty_cache()
 
 def generate(pipe, prompt, save_dir, n, batch_size, seed):
+    """Generate n images for one prompt in batches, saving them to save_dir."""
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     generated = 0

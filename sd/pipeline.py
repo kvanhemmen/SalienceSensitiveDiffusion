@@ -3,11 +3,12 @@ sd/pipeline.py
 --------------
 Salience-guided Stable Diffusion pipeline.
 
-Subclasses StableDiffusionPipeline directly — no dependency on Anuj's
-scorers or GradSDPipeline. The denoising loop is implemented here in full,
-with the salience gradient injected at each step exactly as in your 2D
-sampler: the noise prediction is modified before the scheduler step,
-matching Dhariwal & Nichol (2021) classifier guidance scaling.
+Subclasses StableDiffusionPipeline directly, with no dependency on the
+scorers or GradSDPipeline in vendor/code. The denoising loop is implemented
+here in full, with the salience gradient injected at each step in the same
+way as the 2-D sampler (salience/sampler.py): the noise prediction is
+modified before the scheduler step, matching Dhariwal & Nichol (2021)
+classifier guidance scaling.
 
 The guidance update at each step is:
 
@@ -73,9 +74,13 @@ class SalienceGradSDPipeline(StableDiffusionPipeline):
         Set the feature map phi and its context dict.
 
         Args:
-            phi     : PhiBase instance (ScoreNormPhiSD or DiversityPhiSD)
-            context : dict of external state passed to phi at every step.
+            phi     : PhiBase instance (e.g. ScoreNormPhiSD, DiversityPhiSD,
+                      ScoreAlignmentPhiSD from sd/phi_sd.py)
+            context : dict of external state passed to phi at every step;
+                      "unet" and "scheduler" are added automatically.
                       For ScoreNormPhiSD: must contain "null_embeds".
+                      For ScoreAlignmentPhiSD: must contain "null_embeds"
+                      and "precomputed_scores".
                       For DiversityPhiSD: can be empty.
         """
         self.phi = phi
@@ -115,7 +120,10 @@ class SalienceGradSDPipeline(StableDiffusionPipeline):
         """
         Run salience-guided text-to-image generation.
 
-        Standard SD args are identical to StableDiffusionPipeline.__call__.
+        Standard SD args are identical to StableDiffusionPipeline.__call__,
+        except that num_inference_steps defaults to 500. If setup_phi has
+        not been called, this is plain Stable Diffusion sampling.
+
         Additional args:
             save_dir : if provided, save generated images here as PNGs
             offset   : starting index for saved image filenames
@@ -181,7 +189,7 @@ class SalienceGradSDPipeline(StableDiffusionPipeline):
                     noise_uncond, noise_text = noise_pred.chunk(2)
                     noise_pred = noise_uncond + guidance_scale * (noise_text - noise_uncond)
 
-                # Salience gradient guidance
+                # Salience gradient guidance (every guidance_frequency-th step)
                 if has_phi and salience_scale != 0 and guidance_frequency > 0 and (i % guidance_frequency == 0):
                     t_int = int(t)
                     context = {
@@ -250,9 +258,9 @@ class SalienceGradSDPipeline(StableDiffusionPipeline):
         """
         Compute grad_z log S(z_t) for the current batch of latents.
 
-        Uses forward_batched when available (DiversityPhiSD) for a fully
-        vectorised computation. Falls back to per-sample computation
-        for phis without a batched implementation.
+        With more than one latent this uses phi.forward_batched (every
+        PhiBase has one; batch-aware phis such as DiversityPhiSD need it).
+        With a single latent it falls back to phi.forward.
 
         Args:
             latents : (B, C, H, W)

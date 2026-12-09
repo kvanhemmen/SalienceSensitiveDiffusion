@@ -1,11 +1,15 @@
 """
 diffusion/model.py
 ------------------
-Denoising network architecture
+Denoising network architectures for the 2-D toy experiments.
 
 Classes
 -------
-PositionalEmbedding  -- dispatcher for time/input embedding strategies
+SinusoidalEmbedding, LinearEmbedding, LearnableEmbedding,
+IdentityEmbedding, ZeroEmbedding
+                     -- scalar-to-vector embeddings for timesteps / coordinates
+PositionalEmbedding  -- dispatcher that picks one of the embeddings by name
+Block                -- residual feed-forward block
 MLP                  -- unconditional denoising MLP
 ConditionalMLP       -- class-conditioned denoising MLP
 """
@@ -19,6 +23,8 @@ import torch.nn as nn
 # ---------------------------------------------------------------------------
 
 class SinusoidalEmbedding(nn.Module):
+    """Transformer-style sin/cos embedding of a scalar into `size` dims."""
+
     def __init__(self, size: int, scale: float = 1.0):
         super().__init__()
         self.size = size
@@ -37,6 +43,8 @@ class SinusoidalEmbedding(nn.Module):
 
 
 class LinearEmbedding(nn.Module):
+    """Scalar rescaled by scale / size, returned as a 1-dim feature."""
+
     def __init__(self, size: int, scale: float = 1.0):
         super().__init__()
         self.size = size
@@ -50,6 +58,8 @@ class LinearEmbedding(nn.Module):
 
 
 class LearnableEmbedding(nn.Module):
+    """Learned linear map from the (rescaled) scalar to `size` dims."""
+
     def __init__(self, size: int):
         super().__init__()
         self.size = size
@@ -63,6 +73,8 @@ class LearnableEmbedding(nn.Module):
 
 
 class IdentityEmbedding(nn.Module):
+    """Pass the scalar through unchanged as a 1-dim feature."""
+
     def __init__(self):
         super().__init__()
 
@@ -74,6 +86,8 @@ class IdentityEmbedding(nn.Module):
 
 
 class ZeroEmbedding(nn.Module):
+    """Constant zero feature (drops the input; useful for ablations)."""
+
     def __init__(self):
         super().__init__()
 
@@ -116,6 +130,8 @@ class PositionalEmbedding(nn.Module):
 # ---------------------------------------------------------------------------
 
 class Block(nn.Module):
+    """Residual block: x + GELU(Linear(x))."""
+
     def __init__(self, size: int):
         super().__init__()
         self.ff = nn.Linear(size, size)
@@ -189,7 +205,7 @@ class ConditionalMLP(nn.Module):
     Class-conditioned denoising MLP for 2-D data.
 
     Same architecture as MLP with an additional embedding for a
-    scalar class label y.
+    scalar class label y. Note the argument order: forward(x, y, t).
 
     Args:
         hidden_size  : width of all hidden layers

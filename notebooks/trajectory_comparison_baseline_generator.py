@@ -1,6 +1,6 @@
 """
-notebooks/trajectory_comparison_experiment.py
-----------------------------------------------
+notebooks/trajectory_comparison_baseline_generator.py
+------------------------------------------------------
 Generates intermediate decoded images at key timesteps for:
     1. Baseline (no salience guidance)
     2. Full guidance DiversityPhi (s=200, all 500 steps)
@@ -10,9 +10,12 @@ so all three conditions can be directly compared in a paired figure.
 
 Checkpoints saved at: t=500, t=375, t=250, t=125, t=50, t=0
 (matching interval_guidance_experiment.py exactly)
+Checkpoint labels (t=500, 375, 250, 125, 50, 0) count down from 500 to 0
+over the 500 denoising steps: a checkpoint saved after k steps is labelled
+t=500-k. They are not the scheduler's internal 0-1000 timesteps.
 
 Run from repo root:
-    PYTHONPATH=$(pwd) python notebooks/trajectory_comparison_experiment.py
+    PYTHONPATH=$(pwd) python notebooks/trajectory_comparison_baseline_generator.py
 """
 
 import torch
@@ -35,13 +38,15 @@ CFG_SCALE  = 5.0
 SAL_SCALE  = 200.0
 SEED       = 2024
 
+# Steps completed -> checkpoint label. Only 125/250/375/450 are looked up
+# inside the loop; the initial and final images are saved separately.
 CHECKPOINT_STEP_INDICES = {
-    0:   500,   # step index 0   -> label t=500 (initial noise)
-    125: 375,   # step index 125 -> label t=375
-    250: 250,   # step index 250 -> label t=250
-    375: 125,   # step index 375 -> label t=125
-    450: 50,    # step index 450 -> label t=50
-    499: 0,     # step index 499 -> label t=0  (final)
+    0:   500,   # initial noise
+    125: 375,
+    250: 250,
+    375: 125,
+    450: 50,
+    499: 0,     # final
 }
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -69,6 +74,11 @@ def save_checkpoint(pipe, latents, label, condition_dir):
 
 def run_denoising_loop(pipe, prompt_embeds, latents, condition_dir,
                        salience_scale=0.0, guidance_start_step=0):
+    """
+    Denoise `latents` with CFG, adding DiversityPhi salience guidance from
+    step `guidance_start_step` onward when salience_scale > 0, and save
+    decoded checkpoints into `condition_dir`.
+    """
     pipe.scheduler.set_timesteps(NUM_STEPS, device=DEVICE)
     timesteps = pipe.scheduler.timesteps
     do_cfg = CFG_SCALE > 1.0

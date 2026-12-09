@@ -102,7 +102,7 @@ class NoiseScheduler:
         return s1 * x_0 + s2 * x_t
 
     def get_variance(self, t: int) -> Tensor:
-        """Scalar posterior variance at timestep t."""
+        """Scalar posterior variance at timestep t (exactly 0 at t = 0)."""
         if t == 0:
             return torch.tensor(0.0)
         variance = (
@@ -139,6 +139,7 @@ class NoiseScheduler:
         return s1 * x_start + s2 * x_noise
 
     def to(self, device) -> "NoiseScheduler":
+        """Move every precomputed schedule tensor to `device` (in place)."""
         for name, val in self.__dict__.items():
             if torch.is_tensor(val):
                 setattr(self, name, val.to(device))

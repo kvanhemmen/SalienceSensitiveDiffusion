@@ -1,11 +1,12 @@
 """
-notebooks/sd_ablation_qualitative.py
---------------------------------------
-Shows one seed across all 4 methods (baseline, sal200, sal2000, sal20000)
-for each prompt. 4 rows x 4 cols: one row per prompt, one col per method.
+notebooks/image_generation/sd_ablation_qualitative.py
+------------------------------------------------------
+Shows the same image index across all 4 methods (baseline and DiversityPhi
+guidance at salience scale 200, 2000, 20000) for each prompt.
+4 rows x 4 cols: one row per prompt, one col per method.
 
 Run from repo root:
-    python notebooks/sd_ablation_qualitative.py
+    python notebooks/image_generation/sd_ablation_qualitative.py
 """
 
 import matplotlib.pyplot as plt
@@ -23,7 +24,7 @@ matplotlib.rcParams.update({
 
 OUTPUT_DIR = Path("outputs/sd_experiment")
 SAVE_PATH  = Path("outputs/sd_experiment/ablation_qualitative.png")
-IMAGE_IDX  = 5  # which seed to show
+IMAGE_IDX  = 5  # which generated image (file index) to show
 
 METHODS = [
     ("baseline",          "Baseline"),

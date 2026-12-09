@@ -3,15 +3,38 @@ experiments/visualize_salience.py
 ----------------------------------
 Visualise the salience landscape S(x) = ||grad_x phi(x)||^2 over a 2-D grid.
 
-Because your data is 2-D, the salience can be plotted as a heatmap directly
+Because the toy data is 2-D, the salience can be plotted as a heatmap directly
 over the sample space, overlaid with GMM contours and generated samples.
 This makes it possible to visually verify that generated samples are landing
 in high-salience regions.
 
+"Batch-dependent" phis (DiversityPhi.forward_batched, ScoreAlignmentPhi)
+depend on the other particles; the *_batch / library variants below hold
+those other particles fixed and vary one query point over the grid.
+
 Functions
 ---------
-compute_salience_grid  -- evaluate log S(x) over a 2-D meshgrid
-plot_salience_landscape -- multi-panel figure across multiple timesteps
+Grid evaluation
+    compute_salience_grid                -- log S(x) over a meshgrid
+    compute_salience_grid_with_library   -- same, for batch-dependent phis
+    compute_salience_gradient_grid       -- log S(x) and grad log S(x)
+    compute_salience_gradient_grid_batch -- same, for batch-dependent phis
+    compute_classifier_gradient_grid     -- log p(y|x,t) and its gradient
+
+Sampling with trajectory capture
+    sample_with_trajectory_capture          -- particle-guided sampling
+    sample_baseline_with_trajectory_capture -- plain DDPM sampling
+
+Plots
+    plot_salience_landscape              -- heatmaps across timesteps
+    plot_salience_landscape_batch        -- heatmaps for a batch-dependent phi
+    plot_trajectory_comparison           -- baseline vs guided trajectories
+    plot_salience_with_trajectories      -- heatmaps with trajectories overlaid
+    plot_salience_vector_field           -- heatmap + gradient arrows
+    plot_conditional_vector_fields       -- salience vs classifier gradients
+    plot_conditional_vector_fields_clean -- arrows-only version of the above
+    plot_salience_vector_field_clean     -- arrows-only salience field
+    plot_salience_heatmap_clean          -- heatmap-only, no arrows
 """
 
 from __future__ import annotations
@@ -844,9 +867,9 @@ def compute_salience_gradient_grid(
             ).requires_grad_(True)
 
             with torch.enable_grad():
-                # For batch-dependent phis, context must already contain
-                # the library. For ScoreAlignmentPhi, use forward_batched
-                # path via the library concatenation approach.
+                # If context holds a "library" (the other particles), treat
+                # phi as batch-dependent: evaluate forward_batched on the
+                # query point stacked with the library.
                 lib = context.get("library", None)
 
                 if lib is not None:

@@ -1,9 +1,9 @@
 """
-notebooks/interval_guidance_first_half.py
-------------------------------------------
+notebooks/interval_guidance_first_half_experiment.py
+----------------------------------------------------
 DiversityPhi salience-sensitive guidance applied only in the FIRST half
-of the reverse diffusion process (steps 0-250 of 500), with the second
-half running as standard DDIM.
+of the reverse diffusion process (steps 0-249 of 500), with the second
+half running without salience guidance.
 
 This tests the hypothesis suggested by the second-half experiment: that
 DiversityPhi's semantic variation effect operates primarily during the
@@ -11,9 +11,12 @@ early semantic commitment phase of the reverse process, not the late
 refinement phase.
 
 Checkpoints saved at: t=500, t=375, t=250, t=125, t=50, t=0
+Checkpoint labels (t=500, 375, 250, 125, 50, 0) count down from 500 to 0
+over the 500 denoising steps: a checkpoint saved after k steps is labelled
+t=500-k. They are not the scheduler's internal 0-1000 timesteps.
 
 Run from repo root:
-    PYTHONPATH=$(pwd) python notebooks/interval_guidance_first_half.py
+    PYTHONPATH=$(pwd) python notebooks/interval_guidance_first_half_experiment.py
 """
 
 import torch

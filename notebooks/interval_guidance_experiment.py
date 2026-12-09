@@ -3,8 +3,9 @@ notebooks/interval_guidance_experiment.py
 ------------------------------------------
 DiversityPhi salience-sensitive guidance applied only in the second half
 of the reverse diffusion process (steps 250-500 of 500), with the first
-half running as standard DDIM. Intermediate noisy samples are decoded and
-saved at key timesteps to visualise the trajectory.
+half running without salience guidance (plain CFG sampling with the
+pipeline's default scheduler). Intermediate latents are decoded and saved
+at key steps to visualise the trajectory.
 
 Motivated by the symmetry-breaking literature (Raya & Ambrogioni 2023):
 the first half of the reverse process commits to a semantic mode; the
@@ -14,6 +15,9 @@ fine-grained detail variation that DiversityPhi was shown to affect at
 low guidance scales.
 
 Checkpoints saved at: t=500, t=375, t=250, t=125, t=50, t=0
+Checkpoint labels (t=500, 375, 250, 125, 50, 0) count down from 500 to 0
+over the 500 denoising steps: a checkpoint saved after k steps is labelled
+t=500-k. They are not the scheduler's internal 0-1000 timesteps.
 
 Run from repo root:
     PYTHONPATH=$(pwd) python notebooks/interval_guidance_experiment.py
@@ -40,9 +44,9 @@ SAL_SCALE   = 200.0
 BATCH_SIZE  = 8
 SEED        = 2024
 
-# Timestep checkpoints to save decoded images at
-# (in scheduler timestep units, i.e. 0-1000 for SD v1.5)
-CHECKPOINT_STEPS = [500, 375, 250, 125, 50, 0]  # as step indices (0 = final)
+# Checkpoint labels to save decoded images at (500 = initial noise,
+# 0 = final image; see the module docstring)
+CHECKPOINT_STEPS = [500, 375, 250, 125, 50, 0]
 
 # Guidance starts at this step index (0-indexed from the beginning of
 # the reverse process, i.e. step 250 of 500 = the halfway point)
@@ -98,7 +102,7 @@ latents = pipe.prepare_latents(
     prompt_embeds.dtype, torch.device(DEVICE), generator, None,
 )
 
-# Save decoded initial noise (t=500, step index 0)
+# One output folder per checkpoint label
 checkpoint_dirs = {}
 for cp in CHECKPOINT_STEPS:
     d = OUTPUT_DIR / f"step_{cp:04d}"
@@ -113,6 +117,7 @@ def save_checkpoint(latents, step_idx, step_label):
         img.save(checkpoint_dirs[step_label] / f"{i}.png")
     print(f"  Saved checkpoint t={step_label} (step {step_idx})")
 
+# Save decoded initial noise (label t=500)
 save_checkpoint(latents, 0, 500)
 
 print(f"\nRunning denoising loop ({NUM_STEPS} steps)...")
@@ -153,17 +158,16 @@ for i, t in enumerate(timesteps):
     # Scheduler step
     latents = pipe.scheduler.step(noise_pred, t, latents).prev_sample
 
-    # Save checkpoints at key step indices
-    # Map step index to our checkpoint labels
+    # Save checkpoints: after k steps, label = 500 - k
     step_label = None
     if i + 1 == 125:
-        step_label = 375   # 125 steps in = t~375
+        step_label = 375
     elif i + 1 == GUIDANCE_START_STEP:
-        step_label = 250   # guidance kicks in here
+        step_label = 250   # just before guidance starts
     elif i + 1 == 375:
-        step_label = 125   # 375 steps in = t~125
+        step_label = 125
     elif i + 1 == 450:
-        step_label = 50    # 450 steps in = t~50
+        step_label = 50
 
     if step_label is not None:
         save_checkpoint(latents, i + 1, step_label)
@@ -175,7 +179,7 @@ for i, t in enumerate(timesteps):
 # Final images
 save_checkpoint(latents, NUM_STEPS, 0)
 
-# Also save final as standard PIL output via VAE
+# Also save the final images to their own "final" folder
 final_images = decode_latents(pipe, latents)
 final_dir = OUTPUT_DIR / "final"
 final_dir.mkdir(parents=True, exist_ok=True)

@@ -1,13 +1,18 @@
 """
-notebooks/sd_evaluation.py
-----------------------------
-Evaluates DiversityPhi vs DDPM baseline on:
+notebooks/image_generation/sd_evaluation.py
+-------------------------------------------
+Evaluates DiversityPhi (at salience scales 200, 2000, 20000) vs the
+baseline on:
     1. LPIPS pairwise diversity  -- perceptual spread within batch
     2. T-CLIP                    -- prompt-image alignment
     3. Intra-batch CLIP variance -- semantic spread within batch
 
+Note: before evaluating, this script deletes images 48.png and 49.png
+from every method/prompt folder, so each set is exactly 48 images
+(3 full batches of 16) for the within-batch LPIPS metric.
+
 Run from the repo root:
-    python notebooks/sd_evaluation.py
+    python notebooks/image_generation/sd_evaluation.py
 """
 
 import torch
@@ -31,6 +36,7 @@ PROMPTS    = {
     "a_piece_of_toast_on_a_plate":    "a piece of toast on a plate",
 }
 
+# Trim each set to 48 images (3 full batches of BATCH_SIZE); see docstring.
 for method in METHODS:
     for prompt in PROMPTS:
         folder = OUTPUT_DIR / method / prompt

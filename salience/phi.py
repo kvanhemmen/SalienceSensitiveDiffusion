@@ -10,11 +10,12 @@ SalientSampler changes the sampling behaviour entirely.
 Classes
 -------
 DiversityPhi
-    phi(x) = mean([k(x, x_1), ..., k(x, x_N)])  in R^N
+    phi(x) = mean_j k(x, x_j)  in R^1
 
-    Salience is high when x is dissimilar from a library of previously
-    generated samples *in many linearly independent directions*. This
-    promotes diversity across the generated set.
+    Mean dissimilarity between x and a set of reference samples (a library
+    of earlier outputs, or the other samples in the current batch). Salience
+    is high where this dissimilarity changes fastest as x moves, which
+    pushes samples away from each other and promotes diversity.
 
 ScoreNormPhi
     phi(x) = || s_theta(x, t) ||  in R^1
@@ -25,6 +26,14 @@ ScoreNormPhi
 
     Required context keys: "model", "scheduler".
 
+ScoreAlignmentPhi
+    phi(x^i) = mean_{j != i} cos(s_theta(x^i, t), s_theta(x^j, t))  in R^1
+
+    Mean cosine similarity between the score at x^i and the scores of the
+    other samples in the batch. Salience is high where x^i's denoising
+    direction is about to split from, or join, the rest of the batch.
+
+    Required context keys: "model", "scheduler".
 
 TailnessLooPhi
     phi(x) = -log N(x0_hat(x); mu_{-k}, Sigma_{-k})
@@ -54,6 +63,8 @@ from torch import Tensor
 from salience.sampler import PhiBase
 
 from diffusion.scheduler import predict_x0
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -80,34 +91,45 @@ def _gaussian_nll_diag(
 
 class DiversityPhi(PhiBase):
     """
-    Vector phi promoting diversity relative to a library of past samples.
+    Scalar phi promoting diversity relative to a set of reference samples.
 
-        phi(x) = mean([k(x, x_1), ..., k(x, x_N)])  in R^N
+        phi(x) = (1/N) sum_j k(x, x_j)  in R^1
 
     where k is a differentiable dissimilarity kernel (default: squared
-    Euclidean distance) and x_1, ..., x_N are previously generated samples
-    stored in context["library"].
+    Euclidean distance) and x_1, ..., x_N are the reference samples.
 
-    By default, compares the current intermediate noisy sample x to the mean of the library of previously
-    generated final samples.
+    The phi was originally vector-valued, [k(x, x_1), ..., k(x, x_N)] in R^N.
+    It is now the mean of that vector, a scalar, which is much cheaper
+    because the salience Jacobian is then a single gradient.
 
-    Optionally, can compare the Tweedie estimate x̂0(x, t) instead, while
-    keeping the library as previously generated x0 samples.
+    Two ways to use it:
 
-    context keys
-    ------------
-    "library"          : Tensor (N, d_in) — previously generated final x0 samples.
-                         If absent or empty, log salience returns -inf
-                         (no library yet means no diversity signal).
-    "max_library_size" : int (optional) — subsample the library to this
-                         many entries to bound the Jacobian size as N grows.
+    * ``forward`` (one sample at a time) compares x against
+      ``context["library"]``, a tensor of previously generated final
+      samples. By default x is the current noisy sample x_t; with
+      ``use_tweedie=True`` it is first projected to the Tweedie estimate
+      x̂0(x_t, t) so it is compared like-for-like with the clean library.
+    * ``forward_batched`` ignores the library and compares each sample to
+      the other samples in the same batch (always squared Euclidean,
+      ignoring ``kernel`` and ``use_tweedie``).
+
+    context keys (``forward`` only)
+    -------------------------------
+    "library"          : Tensor (N, d_in) — previously generated final x0
+                         samples. If absent or empty, phi is 0 (no
+                         library means no diversity signal).
+    "self_index"       : int (optional) — index of x inside the library, to
+                         leave x out of its own comparison.
+    "max_library_size" : int (optional) — randomly subsample the library to
+                         at most this many entries to bound the cost.
+    "model", "scheduler" : required only when ``use_tweedie=True``.
 
     Args:
         kernel : callable (x: (d_in,), y: (d_in,)) -> scalar Tensor.
                  Must be differentiable w.r.t. its first argument.
                  Defaults to squared Euclidean distance.
-        use_tweedie : if True, compare using Tweedie estimate x̂0(x, t)
-                      instead of raw xt.
+        use_tweedie : if True, compare the Tweedie estimate x̂0(x, t)
+                      instead of the raw x_t.
     """
 
     def __init__(self, kernel=None, use_tweedie: bool = False):
@@ -118,14 +140,22 @@ class DiversityPhi(PhiBase):
         self.use_tweedie = use_tweedie
 
     def forward(self, x: Tensor, t: int, context: dict) -> Tensor:
+        """
+        Args:
+            x       : (d_in,) — single sample, gradient-enabled
+            t       : diffusion timestep
+            context : see class docstring
 
+        Returns:
+            phi(x)  : (1,) — mean kernel distance from x to the library
+        """
         library: Optional[Tensor] = context.get("library", None)
         self_idx: Optional[int] = context.get("self_index", None)
 
         if library is None or library.shape[0] == 0:
             return torch.zeros(1, device=x.device)
 
-        # Exclude self if index provided
+        # Leave x itself out of the comparison if it is in the library.
         if self_idx is not None:
             library = torch.cat([
                 library[:self_idx],
@@ -158,13 +188,21 @@ class DiversityPhi(PhiBase):
             for j in range(library.shape[0])
         ])
 
-        # Original vector-valued phi:
-        # return vals
-
-        # Fast scalar proxy:
+        # Scalar mean of the distances (see class docstring); returning
+        # `vals` directly would give the original vector-valued phi.
         return vals.mean().unsqueeze(0)
 
     def forward_batched(self, X: Tensor, t: int, context: dict) -> Tensor:
+        """
+        Batched forward: mean squared Euclidean distance from each sample
+        to every other sample in the batch.
+
+        Args:
+            X : (N, d_in) — batch of samples, gradient-enabled
+
+        Returns:
+            phi_vals : (N, 1)
+        """
         N = X.shape[0]
         diff = X.unsqueeze(1) - X.unsqueeze(0)  # (N, N, d_in)
         dists = (diff ** 2).sum(dim=-1)  # (N, N)
